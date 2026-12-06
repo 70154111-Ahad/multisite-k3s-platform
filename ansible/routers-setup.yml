@@ -1,0 +1,117 @@
+- name: Build routers (netplan, forwarding, NAT, WireGuard)
+  hosts: routers
+  become: true
+  vars:
+    router_cfg:
+      router-a:
+        inside_mac: "00:0c:29:91:16:db"
+        inside_ip: "10.1.0.1/24"
+        outside_mac: "00:0c:29:91:16:e5"
+        outside_ip: "192.168.110.140/24"
+        wg_ip: "10.99.0.1/24"
+        peer: router-b
+        peer_endpoint: "192.168.110.138:51820"
+        peer_allowed: "10.99.0.2/32, 10.2.0.0/24"
+      router-b:
+        inside_mac: "00:0c:29:51:51:96"
+        inside_ip: "10.2.0.1/24"
+        outside_mac: "00:0c:29:51:51:a0"
+        outside_ip: "192.168.110.138/24"
+        wg_ip: "10.99.0.2/24"
+        peer: router-a
+        peer_endpoint: "192.168.110.140:51820"
+        peer_allowed: "10.99.0.1/32, 10.1.0.0/24"
+    cfg: "{{ router_cfg[inventory_hostname] }}"
+  tasks:
+    - name: Packages installed
+      ansible.builtin.apt:
+        name: [wireguard, iptables-persistent]
+        state: present
+
+    - name: Netplan config
+      ansible.builtin.copy:
+        dest: /etc/netplan/50-cloud-init.yaml
+        mode: "0600"
+        content: |
+          network:
+            version: 2
+            ethernets:
+              inside:
+                match:
+                  macaddress: "{{ cfg.inside_mac }}"
+                set-name: inside
+                addresses: [{{ cfg.inside_ip }}]
+              outside:
+                match:
+                  macaddress: "{{ cfg.outside_mac }}"
+                set-name: outside
+                addresses: [{{ cfg.outside_ip }}]
+                routes:
+                  - to: default
+                    via: 192.168.110.2
+                nameservers:
+                  addresses: [8.8.8.8, 1.1.1.1]
+      notify: apply netplan
+
+    - name: IP forwarding persistent
+      ansible.builtin.copy:
+        dest: /etc/sysctl.d/99-forward.conf
+        content: "net.ipv4.ip_forward=1\n"
+        mode: "0644"
+      notify: apply sysctl
+
+    - name: NAT masquerade on outside
+      ansible.builtin.iptables:
+        table: nat
+        chain: POSTROUTING
+        out_interface: outside
+        jump: MASQUERADE
+      notify: save iptables
+
+    - name: Read own WireGuard public key
+      ansible.builtin.slurp:
+        src: /etc/wireguard/public.key
+      register: pub_raw
+
+    - name: Read own WireGuard private key
+      ansible.builtin.slurp:
+        src: /etc/wireguard/private.key
+      register: priv_raw
+      no_log: true
+
+    - name: Remember keys
+      ansible.builtin.set_fact:
+        wg_pub: "{{ pub_raw.content | b64decode | trim }}"
+        wg_priv: "{{ priv_raw.content | b64decode | trim }}"
+      no_log: true
+
+    - name: WireGuard config
+      ansible.builtin.copy:
+        dest: /etc/wireguard/wg0.conf
+        mode: "0600"
+        content: |
+          [Interface]
+          Address = {{ cfg.wg_ip }}
+          ListenPort = 51820
+          PrivateKey = {{ wg_priv }}
+
+          [Peer]
+          PublicKey = {{ hostvars[cfg.peer].wg_pub }}
+          Endpoint = {{ cfg.peer_endpoint }}
+          AllowedIPs = {{ cfg.peer_allowed }}
+          PersistentKeepalive = 25
+      no_log: true
+
+    - name: WireGuard tunnel enabled and running
+      ansible.builtin.systemd_service:
+        name: wg-quick@wg0
+        enabled: true
+        state: started
+
+  handlers:
+    - name: apply netplan
+      ansible.builtin.command: netplan apply
+    - name: apply sysctl
+      ansible.builtin.command: sysctl --system
+    - name: save iptables
+      ansible.builtin.command: netfilter-persistent save
