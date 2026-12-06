@@ -1,0 +1,25 @@
+- name: Router baseline (WireGuard and IP forwarding)
+  hosts: routers
+  become: true
+  tasks:
+    - name: WireGuard package installed
+      ansible.builtin.apt:
+        name: wireguard
+        state: present
+
+    - name: Read IP forwarding value
+      ansible.builtin.command: cat /proc/sys/net/ipv4/ip_forward
+      register: ipfwd
+      changed_when: false
+      check_mode: false
+
+    - name: IP forwarding must be on
+      ansible.builtin.assert:
+        that: ipfwd.stdout | trim == "1"
+        fail_msg: "IP forwarding is off"
+
+    - name: WireGuard tunnel enabled and running
+      ansible.builtin.systemd_service:
+        name: wg-quick@wg0
+        enabled: true
+        state: started
