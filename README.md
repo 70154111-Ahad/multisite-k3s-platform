@@ -47,4 +47,4 @@ apps/nginx/service.yaml      nginx Service
 
 - No keys, passwords or kubeconfig files are stored in this repository. WireGuard keys and cluster credentials stay on the VMs.
 - The lab runs on a laptop with 8 GB RAM, so VMs are kept small.
-- Ansible automation of the router, VPN and k3s setup is planned and not done yet.
+- - `ansible/` contains an inventory and two playbooks for the routers: `routers.yml` checks the baseline, and `routers-setup.yml` builds netplan, IP forwarding, NAT and the WireGuard config. WireGuard keys are read from each router and are never stored in the repo. Check-mode against the running routers reports no changes. The k3s install and ArgoCD setup are still done by hand and are not automated yet.
