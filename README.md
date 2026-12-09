@@ -48,3 +48,18 @@ apps/nginx/service.yaml      nginx Service
 - No keys, passwords or kubeconfig files are stored in this repository. WireGuard keys and cluster credentials stay on the VMs.
 - The lab runs on a laptop with 8 GB RAM, so VMs are kept small.
 - `ansible/` contains an inventory and three playbooks: `routers.yml` checks the router baseline, `routers-setup.yml` builds netplan, IP forwarding, NAT and the WireGuard config (keys are read from each router and never stored in the repo), and `k3s.yml` installs k3s on both clusters. Check-mode against the running lab reports no changes. The ArgoCD install and cluster registration are still done by hand.
+## Self-Healing Operations
+
+The platform recovers from common failures automatically, in three layers:
+
+1. **Built-in (Kubernetes):** liveness/readiness probes restart or isolate unhealthy pods, HPA scales on load, PodDisruptionBudget keeps at least one replica during node drains.
+2. **Watchdog (CronJob, every minute):** deletes failed/evicted pods and rolls back deployments whose rollout is stuck (`ProgressDeadlineExceeded`). It only acts on namespaces labelled `self-healing=enabled`, so each team opts in.
+3. **Node level:** K3s runs under systemd with automatic restart.
+
+Deploy: `kubectl apply -f k8s/self-healing/self-healing.yaml`
+Opt a team in: `kubectl label namespace <team> self-healing=enabled`
+Logs: `kubectl logs -n self-healing <pod-name>`
+
+### Verified tests
+- Pod deleted: Kubernetes recreated both replicas within ~40 seconds.
+- Bad image (`nginx:does-not-exist`): watchdog logged `DETECTED ... ProgressDeadlineExceeded` and `HEALED ... action=rollback`; deployment returned to `nginx:1.27`.
